@@ -591,6 +591,8 @@ html.dark .ifts th{background:#2c2c2e} html.dark .ifts th.nm{background:#2c2c2e}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-left:2px;vertical-align:middle}
 .dot.r{background:#e10600}.dot.g{background:#34c759}.dot.y{background:#f5c518}
 .tc-cell.picked{outline:2px solid #007aff;outline-offset:-2px}
+.tc-note{display:block;font-size:8px;font-weight:650;line-height:1.15;color:#3a2a00;background:#fff3cd;border-radius:3px;padding:0 2px;margin-top:1px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-note{display:inline-block;font-size:8px;font-weight:650;padding:1px 4px;border-radius:4px;margin-left:3px;background:#fff3cd;color:#5c4a00;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 .tc-selbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px;padding:8px;border-radius:10px;background:#fff7d6}
 .ios-year{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .ios-month{background:#fff;border-radius:10px;padding:6px;box-shadow:0 0 0 .5px rgba(0,0,0,.12);color:#111}
@@ -2054,7 +2056,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.65';
+const APP_VERSION = '2.66';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -3538,8 +3540,10 @@ function timelineHTML(items, recId){
     const curX = expiredCurrencies(ip);
     const bareCode = String(dutyCode||'').split(' ')[0];
     const shiftBadge = dutyCode ? `<span class="tl-shift ${toneOf(bareCode) || iftsCodeClass(bareCode)}" title="Shift from Team Calendar ${esc(dutyCode)}">${esc(dutyCode)}</span>` : '';
+    const dayNote = rec ? String((distroCell(ip, isoOfRec(rec)).note)||'').trim() : '';
+    const noteBadge = dayNote ? `<span class="tl-note" title="${esc(dayNote)}">${esc(dayNote)}</span>` : '';
     const curBadge = curX.length ? `<span class="tl-curx" title="Expired currency: ${esc(curX.join(', '))}">${esc(curX.join(' '))}</span>` : '';
-    rows += sec + `<div class="tl-row ${rowCls}"><div class="tl-name"><span class="tl-col-nm">${esc(ip)}</span><span class="tl-col-sh">${shiftBadge}</span><span class="tl-col-n">${nActive}</span><span class="tl-col-w">${curBadge}${flags}</span></div><div class="tl-track">${bar}</div></div>`;
+    rows += sec + `<div class="tl-row ${rowCls}"><div class="tl-name"><span class="tl-col-nm">${esc(ip)}</span><span class="tl-col-sh">${shiftBadge}${noteBadge}</span><span class="tl-col-n">${nActive}</span><span class="tl-col-w">${curBadge}${flags}</span></div><div class="tl-track">${bar}</div></div>`;
   }
 
   const sum = `<div class="tl-summary">
@@ -7898,7 +7902,9 @@ function renderTeamCal(){
       const tip=pend?('Requested '+showLab+' · approved '+(eff||'—')):(showLab||'');
       const rej=rejectedReq(name, iso);
       const night=dayMark(iso)==='NIGHT'?'☾ ':'';
-      h+=`<td class="tc-cell ${wk} ${cls}" data-ip="${esc(name)}" data-iso="${iso}" title="${esc(tip+(rej?' · request rejected':''))}" style="${cellBg}">${night}${esc(showLab||'')}${rej?'<span class="rej" title="Rejected. The day is clear. A new request can be made.">⚠</span>':''}${pend&&eff&&pend.code!==eff?`<span class="tc-req">${esc(eff)}</span>`:''}</td>`;
+      const note=(distroCell(name, iso).note||'').trim();
+      const noteHtml=note?`<span class="tc-note" title="${esc(note)}">${esc(note)}</span>`:'';
+      h+=`<td class="tc-cell ${wk} ${cls}" data-ip="${esc(name)}" data-iso="${iso}" title="${esc(tip+(rej?' · request rejected':'')+(note?' · '+note:''))}" style="${cellBg}">${night}${esc(showLab||'')}${rej?'<span class="rej" title="Rejected. The day is clear. A new request can be made.">⚠</span>':''}${pend&&eff&&pend.code!==eff?`<span class="tc-req">${esc(eff)}</span>`:''}${noteHtml}</td>`;
     }
     h+='</tr>';
   });
@@ -7983,6 +7989,17 @@ function bindTeamCalClicks(){
     } else if(!canMarkDays() && !isAdmin()) return;
     ev.stopPropagation();
     openTcMenu(el);
+  });
+  $$('#tcBody .tc-cell[data-ip]').forEach(el=>el.oncontextmenu=ev=>{
+    if(!(isAdmin()||isSchedRole())) return;
+    ev.preventDefault();
+    const cur=(distroCell(el.dataset.ip, el.dataset.iso).note||'');
+    const next=prompt('Note for '+el.dataset.iso, cur);
+    if(next===null) return;
+    setDistroCell(el.dataset.ip, el.dataset.iso, {note:String(next).trim()});
+    toast(String(next).trim()?('Note saved for '+el.dataset.iso):'Note cleared');
+    renderTeamCal();
+    if($('#view-planning') && $('#view-planning').classList.contains('active')) renderIfts();
   });
   $$('#tcBody [data-lock]').forEach(el=>el.onclick=ev=>{ ev.stopPropagation(); toggleMonthLock(el.dataset.lock); });
   $$('#tcBody [data-ok]').forEach(b=>b.onclick=()=>setCalStatus(b.dataset.ok,'approved'));
@@ -8094,7 +8111,9 @@ function individualYearHtml(year, name){
       const moon=mk==='NIGHT'?'☾':'';
       const gcal=show?('<a class="tc-gcal" href="'+gcalDayUrl(name, iso, codeLabel(show)||show, !!pend)+'" target="_blank" rel="noopener" title="Add this day to Google Calendar">G</a>'):'';
       const feria=isFeria(iso)?' wknd':'';
-      cells+='<div class="ios-cell tc-cell '+wk+feria+today+' '+toneOf(show)+flag+'" data-ip="'+esc(name)+'" data-iso="'+iso+'" style="'+(show?'background:'+codeColor(show)+';color:#111':'')+'" title="'+esc(iso+' '+wdN[dow]+' '+(nat||showLab||'')+(lab2&&!nat?' '+lab2:'')+(rej?' rejected':''))+'"><span class="n">'+moon+d+'</span><span class="tc-wd">'+wdN[dow]+'</span>'+(nat?'<span class="tc-mk HOL">'+esc(nat)+'</span>':(show?'<span class="cd">'+esc(showLab)+'</span>':''))+(rej?'<span class="rej" title="Rejected. The day is clear. You can request again.">⚠</span>':'')+(lab2 && !nat && mk!=='NIGHT'?'<span class="tc-mk '+mk+'">'+esc(lab2)+'</span>':'')+dot+gcal+'</div>';
+      const noteY=(distroCell(name, iso).note||'').trim();
+      const noteYHtml=noteY?'<span class="tc-note" title="'+esc(noteY)+'">'+esc(noteY)+'</span>':'';
+      cells+='<div class="ios-cell tc-cell '+wk+feria+today+' '+toneOf(show)+flag+'" data-ip="'+esc(name)+'" data-iso="'+iso+'" style="'+(show?'background:'+codeColor(show)+';color:#111':'')+'" title="'+esc(iso+' '+wdN[dow]+' '+(nat||showLab||'')+(lab2&&!nat?' '+lab2:'')+(rej?' rejected':'')+(noteY?' · '+noteY:''))+'"><span class="n">'+moon+d+'</span><span class="tc-wd">'+wdN[dow]+'</span>'+(nat?'<span class="tc-mk HOL">'+esc(nat)+'</span>':(show?'<span class="cd">'+esc(showLab)+'</span>':''))+(rej?'<span class="rej" title="Rejected. The day is clear. You can request again.">⚠</span>':'')+(lab2 && !nat && mk!=='NIGHT'?'<span class="tc-mk '+mk+'">'+esc(lab2)+'</span>':'')+dot+gcal+noteYHtml+'</div>';
     }
     for(let i=first+dim;i<42;i++) cells+='<div class="ios-cell pad"></div>';
     months.push('<section class="ios-month'+(locked?' is-locked':'')+'"><div class="ios-mh">'+esc(lab)+(locked?' <span class="locktag">Locked</span>':'')+' <button type="button" class="lockbtn" data-lock="'+ym+'">'+lockGlyph(ym)+'</button></div><div class="ios-dow"><span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span></div><div class="ios-grid">'+cells+'</div></section>');
@@ -8115,9 +8134,9 @@ function individualYearHtml(year, name){
   let bar='<div class="cal-tot">';
   keys.forEach(k=>{ bar+='<b class="'+(chip[k]||'')+'">'+esc(codeLabel(k))+' '+tot[k]+'</b>'; });
   bar+='<b>Approved '+approved+'</b><b>Waiting '+waiting+'</b><b>Presence '+presence+'</b>';
-  bar+='<label class="a-delta">REM A last year ('+year+') <input type="number" id="aDeltaIn" value="'+aRem+'" step="1" style="width:64px"> <b class="'+(aWarn?'c-abs':'')+'">A used '+aNow+' / '+aAvail+'</b> <b>left '+aLeft+'</b></label></div>';
+  bar+='<label class="a-delta">REM. A (el año anterior) <input type="number" id="aDeltaIn" value="'+aRem+'" step="1" style="width:64px"> <b class="'+(aWarn?'c-abs':'')+'">A used '+aNow+' / '+aAvail+'</b> <b>left '+aLeft+'</b></label></div>';
   if(aWarn) bar+='<p class="hint" style="color:#9b1c1c;font-weight:750">A limit reached: '+aNow+' used of '+aAvail+' available (32 '+(aRem>=0?'+ ':'')+aRem+' from last year).</p>';
-  bar+='<p class="hint cal-note">Presence counts weekdays only, minus holidays and minus A, MED, Art28, 104, MIX, CPL, IML and PL. Red dot is waiting. Green dot is approved. A available is 32 plus REM A last year. Positive REM is unused A from last year and adds credit. Negative REM is extra A taken last year and reduces this year.</p>';
+  bar+='<p class="hint cal-note">Presence counts weekdays only, minus holidays and minus A, MED, Art28, 104, MIX, CPL, IML and PL. Red dot is waiting. Green dot is approved. A available is 32 plus REM. A (el año anterior). Positive REM is unused A from last year and adds credit. Negative REM is extra A taken last year and reduces this year.</p>';
   return bar+'<div class="tc-wrap ios-year">'+months.join('')+'</div>';
 }
 function openTcMenu(el){
