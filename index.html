@@ -985,7 +985,7 @@ html.dark .ifts .wknd,html.dark .c-off{background:#1c1c1e}
   </section>
 
   <section class="view" id="view-silef">
-    <p class="hint">Import the SILEF Excel. CAS/NVG, NIT and AAR use <b>casnvgExpiring</b>, <b>nitExpiring</b> and <b>aarExpiring</b>. The table is days left today. The month shows the expiry and a mark 30 days before. Nocturno days are the ones marked on Calendar.</p>
+    <p class="hint">Import the SILEF Excel. CAS/NVG, NIT and AAR use <b>casnvgExpiring</b>, <b>nitExpiring</b> and <b>aarExpiring</b>. The table is days left today. The month shows the expiry and a mark 30 days before. Night days are the ones marked on Calendar.</p>
     <div class="controls">
       <button class="btn" id="silefBtn" type="button">Import currencies Excel</button>
       <input type="file" id="silefInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
@@ -2055,7 +2055,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.72';
+const APP_VERSION = '2.73';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -7441,7 +7441,7 @@ function silefExpCell(due){
   const night=isNightDate(due);
   const lab=left==null?'':(left<0?(Math.abs(left)+' over'):String(left));
   const nice=due.slice(8)+'/'+due.slice(5,7)+'/'+due.slice(0,4);
-  return `<td class="due ${dueTone(due)}">${esc(lab)}</td><td class="due ${dueTone(due)}" title="${esc(due)}${night?' · nocturno day':''}">${esc(nice)}${night?' NIGHT':''}</td>`;
+  return `<td class="due ${dueTone(due)}">${esc(lab)}</td><td class="due ${dueTone(due)}" title="${esc(due)}${night?' · Night day':''}">${esc(nice)}${night?' NIGHT':''}</td>`;
 }
 function renderSilef(){
   const body=$('#silefBody'); if(!body) return;
@@ -7485,11 +7485,11 @@ function renderSilef(){
       const mark=dayMark(iso);
       const chips=hits.slice(0,4).map(h=>`<span class="cal-chip ${h.warn?'warn':dueTone(h.due)} ${(!h.warn&&h.night)?'in-night':''}" title="${esc((h.warn?'30-day warning · ':'')+h.ip+' '+h.kind+' expires '+h.due)}">${h.warn?'⚠ ':''}${esc(h.ip.split(' ').slice(-1)[0])} ${esc(h.kind)}</span>`).join('');
       const more=hits.length>4?`<span class="cal-chip">+${hits.length-4}</span>`:'';
-      cal+=`<div class="cal-day ${dt.getMonth()===mm-1?'':'out'} ${iso===today?'today':''} ${mark?('mark-'+mark):''}"><div class="cal-num">${dt.getDate()}</div>${mark?`<div class="mark-lab">${esc(mark==='HOL'?'Holiday':mark==='NOFLY'?'No fly':mark==='NIGHT'?'Nocturno':mark==='RANGE'?'Range':mark)}</div>`:''}${chips}${more}</div>`;
+      cal+=`<div class="cal-day ${dt.getMonth()===mm-1?'':'out'} ${iso===today?'today':''} ${mark?('mark-'+mark):''}"><div class="cal-num">${dt.getDate()}</div>${mark?`<div class="mark-lab">${esc(mark==='HOL'?'Holiday':mark==='NOFLY'?'No fly':mark==='NIGHT'?'Night':mark==='RANGE'?'Range':mark)}</div>`:''}${chips}${more}</div>`;
     }
   }
   cal+='</div>';
-  body.innerHTML=table+'<h2 class="sec">Expiry dates</h2><p class="hint">A chip is the expiry. A ⚠ chip is 30 days before. Nocturno comes from Calendar. Days left are counted from '+(PREFS.silefAsOf?esc(PREFS.silefAsOf):'the Excel date')+'.</p>'+cal;
+  body.innerHTML=table+'<h2 class="sec">Expiry dates</h2><p class="hint">A chip is the expiry. A ⚠ chip is 30 days before. Night comes from Calendar. Days left are counted from '+(PREFS.silefAsOf?esc(PREFS.silefAsOf):'the Excel date')+'.</p>'+cal;
   const shift=n=>{
     const [y,m]=SILEF_YM.split('-').map(Number);
     const d=new Date(y,m-1+n,1);
