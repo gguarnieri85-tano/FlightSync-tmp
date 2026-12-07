@@ -2061,7 +2061,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.77';
+const APP_VERSION = '2.78';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -5641,8 +5641,12 @@ function renderIfts(){
   if(!names.length){ box.innerHTML=emptyBlock('No selected instructors. Choose them in Dashboard, then open Week Distro.'); return; }
   const flyNames=names.filter(n=>roleOf(iftsMatchName(n))!=='sim');
   const absSet=new Set(['A','MED','ART28','104','MIX','CPL','IML','PL','NAF','LIC','OFF']);
+  const workDays=days.filter(d=>{
+    const iso=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    return !isFeria(iso);
+  });
   let availSum=0;
-  days.forEach(d=>{
+  workDays.forEach(d=>{
     const iso=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
     let n=0;
     flyNames.forEach(name=>{
@@ -5651,7 +5655,7 @@ function renderIfts(){
     });
     availSum+=n;
   });
-  const avgAvail=days.length?availSum/days.length:0;
+  const avgAvail=workDays.length?availSum/workDays.length:0;
   const rate=Number(PREFS.flyPerIp);
   const perIp=(Number.isFinite(rate)&&rate>0)?rate:6.8;
   const sorties=avgAvail*perIp;
