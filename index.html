@@ -980,6 +980,12 @@ html.dark .ifts .wknd,html.dark .c-off{background:#1c1c1e}
       <button class="btn" id="distroBtn" type="button">Week Distro</button>
       <span class="hint" id="distroLab" style="margin:0"></span>
       <span class="hint" id="iftsLab" style="margin:0"></span>
+      <span style="margin-left:auto;display:flex;align-items:center;gap:8px;font-weight:700">
+        Week FLY Sorties: <b id="flySorties">—</b>
+        <label class="hint" style="margin:0;font-weight:500">avg fly/IP
+          <input id="flyPerIp" type="number" min="0" step="0.1" value="6.8" style="width:64px;margin-left:4px">
+        </label>
+      </span>
     </div>
     <div id="iftsBox"></div>
   </section>
@@ -2055,7 +2061,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.75';
+const APP_VERSION = '2.76';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -2184,7 +2190,7 @@ async function cloudSave(payload){
   }
   throw new Error('Cloud save failed '+(last||''));
 }
-const PREFS = { focus:new Set(), viewMode:'table', zoom:1, ganttZoom:1, redDetect:true,
+const PREFS = { focus:new Set(), viewMode:'table', zoom:1, ganttZoom:1, redDetect:true, flyPerIp:6.8,
   acs:new Set(), simRole:new Set(), hidden:new Set(), roleFilter:'all', balThreshold:30, defaultIP:'',
   targetDays:210, targetFly:201, targetSim:205, ipTarget:{}, acuteMargin:40,
   revColorPct:20, revExclude:new Set(), fhData:{}, fhLimit:300, fhWarn:285, finishMargin:20,
@@ -5633,6 +5639,26 @@ function renderIfts(){
   curs.forEach(c=>{ if(c.expire) (expMap[c.expire]=expMap[c.expire]||[]).push(c); });
   const names=teamCalNames();
   if(!names.length){ box.innerHTML=emptyBlock('No selected instructors. Choose them in Dashboard, then open Week Distro.'); return; }
+  const flyNames=names.filter(n=>roleOf(iftsMatchName(n))!=='sim');
+  const absSet=new Set(['A','MED','ART28','104','MIX','CPL','IML','PL','NAF','LIC','OFF','NLT']);
+  let availSum=0;
+  days.forEach(d=>{
+    const iso=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    let n=0;
+    flyNames.forEach(name=>{
+      const eff=String(effectiveShift(name, iso, baseShiftOf(name, iso))||'').toUpperCase();
+      if(!absSet.has(eff)) n++;
+    });
+    availSum+=n;
+  });
+  const avgAvail=days.length?availSum/days.length:0;
+  const rate=Number(PREFS.flyPerIp);
+  const perIp=(Number.isFinite(rate)&&rate>0)?rate:6.8;
+  const sorties=avgAvail*perIp;
+  const sortEl=$('#flySorties');
+  if(sortEl) sortEl.textContent=sorties.toFixed(1);
+  const rateEl=$('#flyPerIp');
+  if(rateEl && document.activeElement!==rateEl) rateEl.value=String(perIp);
   const wd=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   let h='<div class="ifts-wrap"><table class="ifts"><thead><tr><th class="nm">IP</th><th>NT</th><th>NVG</th>';
   days.forEach((d,i)=>{
@@ -9143,6 +9169,13 @@ if(homeLat) homeLat.onchange=()=>{ const v=parseFloat(homeLat.value); if(!isNaN(
 if(homeLon) homeLon.onchange=()=>{ const v=parseFloat(homeLon.value); if(!isNaN(v)&&v>=-180&&v<=180){ PREFS.homeLon=v; savePref('homeLon'); renderPlanning(); } };
 const distroBtn=$('#distroBtn'); if(distroBtn) distroBtn.onclick=exportWeekDistro;
 const curAdd=$('#curAddBtn'); if(curAdd) curAdd.onclick=addCurrency;
+const flyRate=$('#flyPerIp');
+if(flyRate) flyRate.onchange=()=>{
+  const v=parseFloat(flyRate.value);
+  PREFS.flyPerIp=(Number.isFinite(v)&&v>0)?v:6.8;
+  savePref('flyPerIp');
+  renderIfts();
+};
 const planPrev=$('#planPrev'), planNext=$('#planNext'), planToday=$('#planToday');
 if(planPrev) planPrev.onclick=()=>shiftPlanWeek(-1);
 if(planNext) planNext.onclick=()=>shiftPlanWeek(1);
