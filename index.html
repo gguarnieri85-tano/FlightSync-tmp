@@ -1016,7 +1016,12 @@ html.dark .ifts .wknd,html.dark .c-off{background:#1c1c1e}
 
     <h2 class="sec sec-toggle" data-fold="roles">Instructor roles <span class="chev">▸</span></h2>
     <div class="fold-body" id="fold-roles" hidden>
-    <p class="hint">Mark each instructor as Fly IP or Sim IP. Day and the rest of the app can then filter by role.</p>
+    <p class="hint">Mark each instructor as Fly IP or Sim IP. The role stays across years. Pick a year to change it from that year on.</p>
+    <div class="controls">
+      <button class="btn mini" id="roleYearPrev" type="button">‹</button>
+      <b id="roleYearLab"></b>
+      <button class="btn mini" id="roleYearNext" type="button">›</button>
+    </div>
     <input class="searchbox" id="roleSearch" placeholder="Search instructor…">
     <div class="card" id="roleList"></div>
     </div>
@@ -2061,7 +2066,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.78';
+const APP_VERSION = '2.79';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -2191,7 +2196,7 @@ async function cloudSave(payload){
   throw new Error('Cloud save failed '+(last||''));
 }
 const PREFS = { focus:new Set(), viewMode:'table', zoom:1, ganttZoom:1, redDetect:true, flyPerIp:6.8,
-  acs:new Set(), simRole:new Set(), hidden:new Set(), roleFilter:'all', balThreshold:30, defaultIP:'',
+  acs:new Set(), simRole:new Set(), hidden:new Set(), roleFilter:'all', balThreshold:30, defaultIP:'', roleChanges:{},
   targetDays:210, targetFly:201, targetSim:205, ipTarget:{}, acuteMargin:40,
   revColorPct:20, revExclude:new Set(), fhData:{}, fhLimit:300, fhWarn:285, finishMargin:20,
   lunchStart: '11:30', lunchEnd: '14:00', lunchMin: 30,
@@ -2215,6 +2220,7 @@ async function loadPrefs(){
     const di = await DB.getSetting('defaultIP'); if(typeof di==='string') PREFS.defaultIP = di;
     const ac = await DB.getSetting('acs'); if(Array.isArray(ac)) PREFS.acs = new Set(ac);
     const sr = await DB.getSetting('simRole'); if(Array.isArray(sr)) PREFS.simRole = new Set(sr);
+    const rc = await DB.getSetting('roleChanges'); if(rc && typeof rc==='object') PREFS.roleChanges = rc;
     const bt = await DB.getSetting('balThreshold'); if(typeof bt==='number') PREFS.balThreshold = bt;
     const td = await DB.getSetting('targetDays'); if(typeof td==='number') PREFS.targetDays = td;
     const tf = await DB.getSetting('targetFly'); if(typeof tf==='number') PREFS.targetFly = tf;
@@ -2370,10 +2376,23 @@ function savePref(k){
 let wantLatest = true;                 // snap day/personal/tables to the most-recent day
 function daysDesc(){ return STATE.days.slice().sort((a,b)=>recDate(b)-recDate(a)); }
 function isHidden(name){ return !!(name && PREFS.hidden.has(name)); }
-function roleOf(name){
+function roleYearOf(name, year){
+  const y=+year||new Date().getFullYear();
+  const ch=(PREFS.roleChanges||{})[name];
+  if(ch && typeof ch==='object'){
+    let best=-1, role='';
+    Object.keys(ch).forEach(k=>{
+      const ky=+k;
+      if(ky<=y && ky>best){ best=ky; role=ch[k]; }
+    });
+    if(best>=0) return role==='sim'?'sim':'fly';
+  }
+  return PREFS.simRole.has(name) ? 'sim' : 'fly';
+}
+function roleOf(name, year){
   if(isCalOnly() && Array.isArray(PREFS.calSim) && PREFS.calSim.some(n=>sameIp(n, name))) return 'sim';
   if(isCalOnly() && Array.isArray(PREFS.calRoster) && PREFS.calRoster.length) return 'fly';
-  return PREFS.simRole.has(name) ? 'sim' : 'fly';
+  return roleYearOf(name, year);
 }
 function roleOk(name){
   if(!name) return false;
@@ -3962,22 +3981,38 @@ function renderSettings(){
   renderHiddenSettings();
   renderAcsSettings();
 }
+let ROLE_YEAR=new Date().getFullYear();
+function setRoleFromYear(name, year, role){
+  PREFS.roleChanges=PREFS.roleChanges||{};
+  const ch=PREFS.roleChanges[name]||{};
+  ch[String(year)]=role;
+  PREFS.roleChanges[name]=ch;
+  const now=new Date().getFullYear();
+  if(+year<=now){
+    if(roleYearOf(name, now)==='sim') PREFS.simRole.add(name);
+    else PREFS.simRole.delete(name);
+  }
+  savePref('roleChanges');
+  savePref('simRole');
+}
 function renderRoleSettings(){
   const list=$('#roleList'); if(!list) return;
+  const lab=$('#roleYearLab'); if(lab) lab.textContent=ROLE_YEAR;
   const q=($('#roleSearch')&&$('#roleSearch').value||'').trim().toLowerCase();
   const ips=allIPs().filter(n=>!isHidden(n)
     && (PREFS.focus.size===0 || PREFS.focus.has(n))
     && (!q||n.toLowerCase().includes(q)));
   if(!ips.length){ list.innerHTML='<div class="rc-empty">Import a schedule first.</div>'; return; }
   list.innerHTML=ips.map(n=>{
-    const sim=PREFS.simRole.has(n);
+    const sim=roleYearOf(n, ROLE_YEAR)==='sim';
     return `<div class="setrow"><span class="nm">${esc(n)}</span>
       <button class="acs-role ${sim?'sim':''}" data-role="${esc(n)}">${sim?'Sim IP':'Fly IP'}</button></div>`;
   }).join('');
   $$('#roleList .acs-role').forEach(b=>b.onclick=()=>{
     const n=b.dataset.role;
-    if(PREFS.simRole.has(n)) PREFS.simRole.delete(n); else PREFS.simRole.add(n);
-    savePref('simRole'); renderRoleSettings(); renderAcsSettings();
+    const next=roleYearOf(n, ROLE_YEAR)==='sim'?'fly':'sim';
+    setRoleFromYear(n, ROLE_YEAR, next);
+    renderRoleSettings(); renderAcsSettings();
   });
 }
 function renderHiddenSettings(){
@@ -8838,6 +8873,9 @@ $('#zOut').onclick = ()=>{ const i=ZOOM_STEPS.indexOf(PREFS.zoom);
 /* settings */
 $('#ipSearch').oninput = renderSettings;
 const roleSearch=$('#roleSearch'); if(roleSearch) roleSearch.oninput=renderRoleSettings;
+const rolePrev=$('#roleYearPrev'), roleNext=$('#roleYearNext');
+if(rolePrev) rolePrev.onclick=()=>{ ROLE_YEAR--; renderRoleSettings(); };
+if(roleNext) roleNext.onclick=()=>{ ROLE_YEAR++; renderRoleSettings(); };
 const hidSearch=$('#hidSearch'); if(hidSearch) hidSearch.oninput=renderHiddenSettings;
 let DAY_ROLE_FOR='';
 const dayRoleSeg=$('#dayRoleSeg');
