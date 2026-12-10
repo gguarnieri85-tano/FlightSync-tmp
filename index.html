@@ -2066,7 +2066,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.87';
+const APP_VERSION = '2.88';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -4003,7 +4003,6 @@ function setRoleFromYear(name, year, role){
   savePref('simRole');
   touchCalendardb();
   if($('#view-teamcal') && $('#view-teamcal').classList.contains('active')) renderTeamCal();
-  saveCalendarFile({quiet:true});
 }
 function renderRoleSettings(){
   const list=$('#roleList'); if(!list) return;
@@ -6055,7 +6054,7 @@ async function loadCalendarOnly(){
   } else applyCalendardb(cal.obj, {replace:true});
   TC_DIRTY=false;
   paintSaveFlag();
-  try{ if(dir) await pruneKept(dir, isCalendardbName, ''); }catch(e){}
+  // do not delete calendar files on load
   DATA_LOADED=true;
   await centerDone(true,'Calendar loaded','The newest calendar is loaded. Unsaved changes from a previous session are not kept.');
   return 'loaded';
@@ -6111,6 +6110,7 @@ async function stopAndChooseFolder(){
 }
 async function afterLogin(){
   startCloudWatch();
+  DATA_LOADED=false;
   let dir=null;
   try{ dir=await idbGetHandle(); }catch(e){}
   if(!dir){
@@ -6120,6 +6120,10 @@ async function afterLogin(){
     if(!dir) return;
   }
   try{
+    // Always read the newest calendar file first. Never use the page cache over it.
+    let cal=null;
+    try{ cal=await readLatestCalendardb(dir); }catch(e){}
+    if(cal && cal.obj) applyCalendardb(cal.obj, {replace:true});
     if(isCalOnly()) await loadCalendarOnly();
     else await loadNewestPair();
   }
@@ -6325,6 +6329,7 @@ async function readLatestCalendardb(dir){
 }
 async function saveCalendarFile(opts){
   const quiet=!!(opts&&opts.quiet);
+  if(!DATA_LOADED){ if(!quiet) toast('Load the newest calendar first. Saving is blocked until the latest file is read.'); return; }
   if(SAVING) return;
   SAVING=true;
   let dir=null;
