@@ -2066,7 +2066,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.90';
+const APP_VERSION = '2.91';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -4156,11 +4156,12 @@ function renderBalance(){
   ips.forEach(ip=>bag[ip]={ip, role:roleOf(ip), flyStu:0, flySupp:0, simStu:0, simSupp:0, strive:0, lesson:0, rtms:0, event:0, days:0});
   const up=s=>String(s||'').trim().toUpperCase();
   for(const rec of recs){
+    const live=(rec.events||[]).filter(e=>String(e.Cancelled||'')!=='Yes');
+    if(!live.length) continue;
     const roster=new Set((rec.roster||[]).map(up));
     const absent=new Set((rec.absentIPs||[]).map(up));
     ips.forEach(ip=>{ if(roster.has(up(ip)) && !absent.has(up(ip))) bag[ip].days++; });
-    for(const e of (rec.events||[])){
-      if(String(e.Cancelled||'')==='Yes') continue;
+    for(const e of live){
       const kind=balKind(e);
       if(!kind) continue;
       const names=[e.IP];
@@ -4175,6 +4176,7 @@ function renderBalance(){
   const rows=Object.values(bag).filter(r=>r.days>0).map(r=>{
     r.total=r.flyStu+r.flySupp+r.simStu+r.simSupp+r.strive+r.lesson+r.rtms+r.event;
     r.rate=r.total/r.days;
+    r.gs=(r.flyStu+r.simStu)/r.days;
     return r;
   });
   if(!rows.length){ body.innerHTML=emptyBlock('No selected instructors present in this period.'); return; }
@@ -4184,16 +4186,16 @@ function renderBalance(){
     list.sort((a,b)=>b.rate-a.rate || b.total-a.total);
     const band=balRank(list);
     const avg=list.reduce((s,r)=>s+r.rate,0)/list.length;
-    let h='<h2 class="sec">'+title+' ('+list.length+')</h2><div class="tmis-tbl"><table><thead><tr><th class="nm">Instructor</th><th>Days</th><th>Events / day</th><th>Total</th>';
+    let h='<h2 class="sec">'+title+' ('+list.length+')</h2><div class="tmis-tbl"><table><thead><tr><th class="nm">Instructor</th><th>Days</th><th>Events / day</th><th>GS / day</th><th>Total</th>';
     cols.forEach(c=>{ h+='<th>'+c[1]+'</th>'; });
     h+='</tr></thead><tbody>';
     list.forEach(r=>{
       const flag=band.get(r.ip)||'';
-      h+='<tr><td class="nm '+flag+'">'+esc(r.ip)+'</td><td>'+r.days+'</td><td class="'+flag+'">'+r.rate.toFixed(2)+'</td><td>'+r.total+'</td>';
+      h+='<tr><td class="nm '+flag+'">'+esc(r.ip)+'</td><td>'+r.days+'</td><td class="'+flag+'">'+r.rate.toFixed(2)+'</td><td>'+r.gs.toFixed(2)+'</td><td>'+r.total+'</td>';
       cols.forEach(c=>{ h+='<td>'+(r[c[0]]||'')+'</td>'; });
       h+='</tr>';
     });
-    return h+'</tbody></table></div><p class="hint">Sorted by events per day present. Group average '+avg.toFixed(2)+'. Red is the top 30% of this list, yellow the bottom 30%.</p>';
+    return h+'</tbody></table></div><p class="hint">Days are DFS days with at least one event, where the IP is present. GS / day is Flt student + Sim student. Sorted by events per day. Group average '+avg.toFixed(2)+'. Red is the top 30% of this list, yellow the bottom 30%.</p>';
   };
   body.innerHTML=table('FLY IP', rows.filter(r=>r.role!=='sim'))+table('SIM IP', rows.filter(r=>r.role==='sim'));
 }
