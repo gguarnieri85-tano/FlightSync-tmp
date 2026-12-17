@@ -574,7 +574,13 @@ html.dark .ifts th{background:#2c2c2e} html.dark .ifts th.nm{background:#2c2c2e}
 .c-naf{background:#34c759;color:#0b3d16;font-weight:700}
 .ios-cell.c-naf{background:#34c759;color:#0b3d16}
 .tc-cell.pend,.ifts-code.pend{position:relative}
-.tc-cell.pend::after,.ifts-code.pend::after{content:"";position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#f5c518;box-shadow:0 0 0 1px #fff}
+.tc-cell.dot-y::after,.tc-cell.dot-g::after,.tc-cell.dot-r::after{content:"";position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 1px #fff}
+.tc-cell.dot-y::after{background:#f5c518}
+.tc-cell.dot-g::after{background:#34c759}
+.tc-cell.dot-r::after{background:#e10600}
+.tc-strike{color:#e10600;text-decoration:line-through;font-weight:800}
+.tc-wait{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 8px}
+.tc-wait span{background:#fff8d6;border:1px solid #e0c000;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700}
 .center-box{display:none;position:fixed;inset:0;z-index:260;background:#0008;align-items:center;justify-content:center;padding:24px}
 .center-box.show{display:flex}
 .center-card{width:min(440px,100%);background:var(--card);color:var(--text);border-radius:18px;padding:26px 22px 20px;text-align:center;box-shadow:0 18px 50px #0007}
@@ -713,6 +719,7 @@ html.dark .ifts .wknd,html.dark .c-off{background:#1c1c1e}
       <div class="dash-card" id="dashDfsCard"></div>
       <div class="dash-card" id="dashTmisCard"></div>
     </div>
+    <div class="dash-card" id="dashTeamCard" style="margin-bottom:12px"></div>
     <div class="dash-card" id="dashDbCard" style="margin-bottom:12px">
       <div class="dash-h"><span class="wico">🗄</span> Database</div>
       <p class="hint" style="margin:4px 0 8px">The Database is saved in the folder you choose on this computer. Upload an old file to replace it, or download a copy.</p>
@@ -2071,7 +2078,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.98d';
+const APP_VERSION = '2.98e';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -7361,6 +7368,49 @@ function renderDashPersonal(){
   const done=mine.filter(e=>e.Cancelled!=='Yes');
   body.innerHTML=`<p class="hint" style="margin:6px 0 0">${esc(who)} · ${done.length} events${mine.length-done.length?` · ${mine.length-done.length} cancelled`:''}</p>`+weekSummaryHTML(rec, who, 0);
 }
+function dashTeamTable(){
+  const year=+(TC_YM||isoToday()).slice(0,4);
+  const names=teamCalNames();
+  if(!names.length) return '<p class="hint">No instructors in the calendar yet.</p>';
+  const abs=new Set(['A','MED','ART28','104','PL','MIX','CPL','IML','NAF','LIC','OFF']);
+  const rows=names.map(name=>{
+    const c={a1:0,r1:0,a2:0,r2:0,an:0,rn:0,aa:0,ra:0,other:0,presence:0};
+    for(let m=1;m<=12;m++){
+      const dim=new Date(year, m, 0).getDate();
+      for(let d=1;d<=dim;d++){
+        const iso=year+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+        const pend=latestReq(name, iso, 'pending');
+        const appr=latestReq(name, iso, 'approved');
+        const asked=userAsked(name, iso);
+        const eff=effectiveShift(name, iso, baseShiftOf(name, iso));
+        const shown=String((pend&&pend.code)||eff||'').toUpperCase();
+        const approved=String((appr&&appr.code)||'').toUpperCase();
+        const req=String(asked||'').toUpperCase();
+        const add=(bucket, code)=>{
+          if(code==='1ST') c[bucket+'1']++;
+          else if(code==='2ND') c[bucket+'2']++;
+          else if(code==='NT'||code==='NIT'||code==='NET') c[bucket+'n']++;
+          else if(code==='A') c[bucket+'a']++;
+        };
+        add('a', approved);
+        add('r', req);
+        if(['MED','ART28','104','PL'].includes(shown)) c.other++;
+        if(!isFeria(iso) && !abs.has(shown)) c.presence++;
+      }
+    }
+    const aRem=Number((PREFS.aDelta||{})[normIp(name)+'|'+year]||0);
+    const aUsed=c.aa+c.ra;
+    c.left=32+aRem-aUsed;
+    c.name=name;
+    return c;
+  });
+  const cell=(a,r)=> (a||'')+(r?(' ('+r+')'):'');
+  let h='<div class="dash-h"><span class="wico">👥</span> Team '+year+'</div><p class="hint" style="margin:4px 0 8px">Approved outside, requested in parentheses. A available is 32 plus REM from last year. Presence is working days, counting pending as approved.</p><div class="silef-tbl"><table><thead><tr><th class="nm">Instructor</th><th>1ST</th><th>2ND</th><th>NIT</th><th>A</th><th>A left</th><th>MED / Art28 / 104 / PL</th><th>Presence</th></tr></thead><tbody>';
+  rows.forEach(r=>{
+    h+='<tr><td class="nm">'+esc(r.name)+'</td><td>'+cell(r.a1,r.r1)+'</td><td>'+cell(r.a2,r.r2)+'</td><td>'+cell(r.an,r.rn)+'</td><td>'+cell(r.aa,r.ra)+'</td><td>'+r.left+'</td><td>'+(r.other||'')+'</td><td>'+r.presence+'</td></tr>';
+  });
+  return h+'</tbody></table></div>';
+}
 function renderDashboard(){
   const dfsCard=$('#dashDfsCard'), tmisCard=$('#dashTmisCard'), calCard=$('#dashCalCard');
   const dfsItems=(STATE.days||[]).map(r=>({iso:recIso(r), label:dayFileLabel(r)+' · '+(r.events||[]).length+' events'}));
@@ -7374,6 +7424,7 @@ function renderDashboard(){
   if(tmisCard) tmisCard.innerHTML=`<div class="dash-h"><span class="wico">📊</span> TMIS <span class="hint" style="margin:0 0 0 auto">${tmis.length} files</span></div>`+
     (tmis.length?(tmisMiss.length?`<div class="dash-alert">Missing ${tmisMiss.length} weekday${tmisMiss.length>1?'s':''}</div><details class="dash-fold" open><summary>Missing days</summary>${tmisMiss.map(d=>`<div class="dash-miss">${esc(niceIso(d))}</div>`).join('')}</details>`:`<div class="dash-ok">No weekday gaps in the imported months</div>`):'<div class="dash-alert">No TMIS Excel imported</div>')+
     dashFileList(monthBuckets(tmisItems));
+  const teamCard=$('#dashTeamCard'); if(teamCard && isAdmin()) teamCard.innerHTML=dashTeamTable();
   if(calCard){
     const pending=calRequests().filter(r=>r.status==='pending');
     const alert=isAdmin() && pending.length
@@ -8106,6 +8157,12 @@ function renderTeamCal(){
     return;
   }
   if(title) title.textContent=new Date(yy,mm-1,1).toLocaleString('en-GB',{month:'long', year:'numeric'})+' '+lockGlyph(TC_YM);
+  if(isAdmin()){
+    const pending=calRequests().filter(r=>r.status==='pending').sort((a,b)=>(a.iso||'').localeCompare(b.iso||'')||a.ip.localeCompare(b.ip));
+    if(pending.length){
+      h+='<div class="tc-wait">'+pending.map(r=>`<span>${esc(r.ip)} ${esc(r.iso)} ${esc(reqLabel(r.code, r.time)||r.code||'—')}</span>`).join('')+'</div>';
+    }
+  }
   const dim=new Date(yy, mm, 0).getDate();
   h+='<div class="tc-wrap"><table class="tc"><thead><tr><th class="nm">Instructor</th>';
   for(let day=1;day<=dim;day++){
@@ -8137,16 +8194,26 @@ function renderTeamCal(){
       const showTime=(pend&&pend.time)?pend.time:(appr&&appr.time?appr.time:'');
       const showLab=reqLabel(show, showTime);
       const cellBg=show?('background:'+codeColor(show)+';color:#111'):'';
-      const cls=toneOf(show)+(pend?' pend':'');
       const asked=userAsked(name, iso);
+      const rej=rejectedReq(name, iso);
+      const same=asked && String(asked).toUpperCase()===String(show||'').toUpperCase();
+      const diff=asked && show && String(asked).toUpperCase()!==String(show||'').toUpperCase();
+      const denied=!show && rej;
+      let dot='';
+      if(isAdmin()){
+        if(pend) dot=' dot-y';
+        else if(diff) dot=' dot-r';
+        else if(same || (appr && asked && String(appr.code||'').toUpperCase()===String(asked).toUpperCase())) dot=' dot-g';
+      } else if(pend) dot=' pend';
+      const cls=toneOf(show)+dot;
       const tip=isAdmin()
         ? (asked && asked!==show ? ('Requested '+reqLabel(asked)+' · assigned '+(showLab||'—')) : (showLab||''))
         : (pend?('Requested '+showLab+' · approved '+(eff||'—')):(showLab||''));
-      const rej=rejectedReq(name, iso);
       const night=dayMark(iso)==='NIGHT'?'☾ ':'';
       const note=(distroCell(name, iso).note||'').trim();
       const noteHtml=note?`<span class="tc-note" title="${esc(note)}">${esc(note)}</span>`:'';
-      h+=`<td class="tc-cell ${wk} ${cls}" data-ip="${esc(name)}" data-iso="${iso}" title="${esc(tip+(rej?' · request rejected':'')+(note?' · '+note:''))}" style="${cellBg}">${night}${esc(showLab||'')}${rej?'<span class="rej" title="Rejected. The day is clear. A new request can be made.">⚠</span>':''}${pend&&eff&&pend.code!==eff?`<span class="tc-req">${esc(eff)}</span>`:''}${noteHtml}</td>`;
+      const label=denied?`<span class="tc-strike" title="Rejected, not assigned">${esc(reqLabel(rej.code)||rej.code)}</span>`:esc(showLab||'');
+      h+=`<td class="tc-cell ${wk} ${cls}" data-ip="${esc(name)}" data-iso="${iso}" title="${esc(tip+(rej?' · request rejected':'')+(note?' · '+note:''))}" style="${cellBg}">${night}${label}${pend&&eff&&pend.code!==eff?`<span class="tc-req">${esc(eff)}</span>`:''}${noteHtml}</td>`;
     }
     h+='</tr>';
   });
