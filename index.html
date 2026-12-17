@@ -2078,7 +2078,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.98e';
+const APP_VERSION = '2.98f';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -7374,7 +7374,8 @@ function dashTeamTable(){
   if(!names.length) return '<p class="hint">No instructors in the calendar yet.</p>';
   const abs=new Set(['A','MED','ART28','104','PL','MIX','CPL','IML','NAF','LIC','OFF']);
   const rows=names.map(name=>{
-    const c={a1:0,r1:0,a2:0,r2:0,an:0,rn:0,aa:0,ra:0,other:0,presence:0};
+    const c={a1:0,r1:0,a2:0,r2:0,an:0,rn:0,aa:0,ra:0,other:0,presence:0,am:[],rm:[]};
+    for(let i=0;i<12;i++){ c.am.push(0); c.rm.push(0); }
     for(let m=1;m<=12;m++){
       const dim=new Date(year, m, 0).getDate();
       for(let d=1;d<=dim;d++){
@@ -7394,6 +7395,8 @@ function dashTeamTable(){
         };
         add('a', approved);
         add('r', req);
+        if(approved==='A') c.am[m-1]++;
+        if(req==='A') c.rm[m-1]++;
         if(['MED','ART28','104','PL'].includes(shown)) c.other++;
         if(!isFeria(iso) && !abs.has(shown)) c.presence++;
       }
@@ -7405,9 +7408,10 @@ function dashTeamTable(){
     return c;
   });
   const cell=(a,r)=> (a||'')+(r?(' ('+r+')'):'');
-  let h='<div class="dash-h"><span class="wico">👥</span> Team '+year+'</div><p class="hint" style="margin:4px 0 8px">Approved outside, requested in parentheses. A available is 32 plus REM from last year. Presence is working days, counting pending as approved.</p><div class="silef-tbl"><table><thead><tr><th class="nm">Instructor</th><th>1ST</th><th>2ND</th><th>NIT</th><th>A</th><th>A left</th><th>MED / Art28 / 104 / PL</th><th>Presence</th></tr></thead><tbody>';
+  const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  let h='<div class="dash-h"><span class="wico">👥</span> Team '+year+'</div><p class="hint" style="margin:4px 0 8px">Approved outside, requested in parentheses. Month columns are A days. A available is 32 plus REM from last year. Presence is working days, counting pending as approved.</p><div class="silef-tbl"><table><thead><tr><th class="nm">Instructor</th><th>1ST</th><th>2ND</th><th>NIT</th><th>A</th><th>A left</th><th>MED / Art28 / 104 / PL</th><th>Presence</th>'+months.map(m=>'<th>'+m+'</th>').join('')+'</tr></thead><tbody>';
   rows.forEach(r=>{
-    h+='<tr><td class="nm">'+esc(r.name)+'</td><td>'+cell(r.a1,r.r1)+'</td><td>'+cell(r.a2,r.r2)+'</td><td>'+cell(r.an,r.rn)+'</td><td>'+cell(r.aa,r.ra)+'</td><td>'+r.left+'</td><td>'+(r.other||'')+'</td><td>'+r.presence+'</td></tr>';
+    h+='<tr><td class="nm">'+esc(r.name)+'</td><td>'+cell(r.a1,r.r1)+'</td><td>'+cell(r.a2,r.r2)+'</td><td>'+cell(r.an,r.rn)+'</td><td>'+cell(r.aa,r.ra)+'</td><td>'+r.left+'</td><td>'+(r.other||'')+'</td><td>'+r.presence+'</td>'+r.am.map((a,i)=>'<td>'+cell(a,r.rm[i])+'</td>').join('')+'</tr>';
   });
   return h+'</tbody></table></div>';
 }
@@ -8157,12 +8161,6 @@ function renderTeamCal(){
     return;
   }
   if(title) title.textContent=new Date(yy,mm-1,1).toLocaleString('en-GB',{month:'long', year:'numeric'})+' '+lockGlyph(TC_YM);
-  if(isAdmin()){
-    const pending=calRequests().filter(r=>r.status==='pending').sort((a,b)=>(a.iso||'').localeCompare(b.iso||'')||a.ip.localeCompare(b.ip));
-    if(pending.length){
-      h+='<div class="tc-wait">'+pending.map(r=>`<span>${esc(r.ip)} ${esc(r.iso)} ${esc(reqLabel(r.code, r.time)||r.code||'—')}</span>`).join('')+'</div>';
-    }
-  }
   const dim=new Date(yy, mm, 0).getDate();
   h+='<div class="tc-wrap"><table class="tc"><thead><tr><th class="nm">Instructor</th>';
   for(let day=1;day<=dim;day++){
@@ -8196,15 +8194,9 @@ function renderTeamCal(){
       const cellBg=show?('background:'+codeColor(show)+';color:#111'):'';
       const asked=userAsked(name, iso);
       const rej=rejectedReq(name, iso);
-      const same=asked && String(asked).toUpperCase()===String(show||'').toUpperCase();
-      const diff=asked && show && String(asked).toUpperCase()!==String(show||'').toUpperCase();
-      const denied=!show && rej;
       let dot='';
-      if(isAdmin()){
-        if(pend) dot=' dot-y';
-        else if(diff) dot=' dot-r';
-        else if(same || (appr && asked && String(appr.code||'').toUpperCase()===String(asked).toUpperCase())) dot=' dot-g';
-      } else if(pend) dot=' pend';
+      if(pend) dot=' dot-y';
+      else if(appr) dot=' dot-g';
       const cls=toneOf(show)+dot;
       const tip=isAdmin()
         ? (asked && asked!==show ? ('Requested '+reqLabel(asked)+' · assigned '+(showLab||'—')) : (showLab||''))
@@ -8212,8 +8204,7 @@ function renderTeamCal(){
       const night=dayMark(iso)==='NIGHT'?'☾ ':'';
       const note=(distroCell(name, iso).note||'').trim();
       const noteHtml=note?`<span class="tc-note" title="${esc(note)}">${esc(note)}</span>`:'';
-      const label=denied?`<span class="tc-strike" title="Rejected, not assigned">${esc(reqLabel(rej.code)||rej.code)}</span>`:esc(showLab||'');
-      h+=`<td class="tc-cell ${wk} ${cls}" data-ip="${esc(name)}" data-iso="${iso}" title="${esc(tip+(rej?' · request rejected':'')+(note?' · '+note:''))}" style="${cellBg}">${night}${label}${pend&&eff&&pend.code!==eff?`<span class="tc-req">${esc(eff)}</span>`:''}${noteHtml}</td>`;
+      h+=`<td class="tc-cell ${wk} ${cls}" data-ip="${esc(name)}" data-iso="${iso}" title="${esc(tip+(rej?' · request rejected':'')+(note?' · '+note:''))}" style="${cellBg}">${night}${esc(showLab||'')}${rej?'<span class="rej" title="Rejected. The day is clear. A new request can be made.">⚠</span>':''}${pend&&eff&&pend.code!==eff?`<span class="tc-req">${esc(eff)}</span>`:''}${noteHtml}</td>`;
     }
     h+='</tr>';
   });
