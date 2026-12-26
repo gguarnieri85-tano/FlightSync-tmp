@@ -2084,7 +2084,7 @@ const DB = {
   })}
 };
 let STATE = { days: [], tmis: [] };
-const APP_VERSION = '2.98l';
+const APP_VERSION = '3.0';
 const SUPABASE_URL = 'https://lykdmfseumcfvxbdwhhv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_jzmQExLkmP2bEkEZS8QWpg_9Um7iRox';
 function cloudOn(){ return false; }
@@ -2321,7 +2321,112 @@ function paintVersion(){
   ['appVerLabel','appVerTop','appVerFoot','lockVer'].forEach(id=>{ const el=$('#'+id); if(el) el.textContent='v'+APP_VERSION; });
 }
 let DB_DIRTY=false, PREF_QUIET=0, ALLOW_DIRTY=false;
-const CAL_PREF_KEYS=new Set(['calReq','dayMarks','monthLock','distroCell','distroHist','calLog','calRoster','calSim','codeCfg','aDelta','roleChanges']);
+/* What this computer changed and has not written to the shared Database yet.
+   On save only these records go on top of the newest file, so changes a colleague saved meanwhile are kept.
+   Stored beside the folder handle, never inside the shared files. */
+const DB_CHG={days:new Set(), tmis:new Set(), settings:new Set(), delDays:new Set(), delTmis:new Set()};
+let DB_CHG_KNOWN=false;   // false until this browser has run a version that tracks changes
+let DB_BASE_SET=null;     // settings as they were in the last Database read or written
+function chgPack(){ const o={}; Object.keys(DB_CHG).forEach(k=>{ o[k]=[...DB_CHG[k]]; }); return o; }
+function chgCount(){ return Object.keys(DB_CHG).reduce((n,k)=>n+DB_CHG[k].size, 0); }
+function chgStore(){ return kvPut('dbChanges', chgPack()).catch(()=>{}); }
+async function chgLoad(){
+  try{
+    const o=await kvGet('dbChanges');
+    if(!o) return;
+    Object.keys(DB_CHG).forEach(k=>{ (o[k]||[]).forEach(id=>DB_CHG[k].add(id)); });
+    DB_CHG_KNOWN=true;
+  }catch(e){}
+}
+function chgClear(){ Object.keys(DB_CHG).forEach(k=>DB_CHG[k].clear()); return chgStore(); }
+function markDbChange(kind, id){
+  if(PREF_QUIET || isCalOnly() || !DB_CHG[kind]) return;
+  const pair={days:'delDays', delDays:'days', tmis:'delTmis', delTmis:'tmis'}[kind];
+  if(pair) DB_CHG[pair].delete(id);
+  DB_CHG[kind].add(id);
+  chgStore();
+  markDbDirty();
+}
+function plainMap(v){ return !!v && typeof v==='object' && !Array.isArray(v); }
+/* Called each time the newest Database has been read. loaded=true when it replaced the local copy. */
+async function noteDbRead(obj, loaded){
+  const fileDays=new Map((obj.days||[]).filter(r=>r&&r.id).map(r=>[r.id, JSON.stringify(slimDay(r))]));
+  const fileTmis=new Map((obj.tmis||[]).filter(r=>r&&r.id).map(r=>[r.id, r]));
+  const fileSet=settingMap(obj.settings);
+  DB_BASE_SET=JSON.parse(JSON.stringify(fileSet));
+  if(loaded){
+    fileDays.forEach((v,id)=>{ DB_CHG.days.delete(id); DB_CHG.delDays.delete(id); });
+    fileTmis.forEach((v,id)=>{ DB_CHG.tmis.delete(id); DB_CHG.delTmis.delete(id); });
+    Object.keys(fileSet).forEach(k=>DB_CHG.settings.delete(k));
+  } else if(!DB_CHG_KNOWN){
+    // First run after an older version: it did not record manual edits, so find them by comparing.
+    (await DB.all()).forEach(r=>{ if(JSON.stringify(slimDay(r))!==fileDays.get(r.id)) DB_CHG.days.add(r.id); });
+    const local=settingMap(await DB.allSettings().catch(()=>[]));
+    Object.keys(local).forEach(k=>{
+      if(CAL_FILE_KEYS.has(k) || META_PREF_KEYS.has(k)) return;
+      if(JSON.stringify(local[k])!==JSON.stringify(fileSet[k])) DB_CHG.settings.add(k);
+    });
+  }
+  DB_CHG_KNOWN=true;
+  await chgStore();
+}
+/* Unsaved records are lifted out before a newer Database replaces the local copy, then put back on top. */
+async function takeUnsaved(){
+  if(!DB_CHG_KNOWN || !chgCount()) return null;
+  const set=settingMap(await DB.allSettings().catch(()=>[])), settings={};
+  DB_CHG.settings.forEach(k=>{ if(k in set) settings[k]=set[k]; });
+  return {days:(await DB.all()).filter(r=>DB_CHG.days.has(r.id)), tmis:(await DB.allTmis().catch(()=>[])).filter(r=>DB_CHG.tmis.has(r.id)), settings, base:DB_BASE_SET};
+}
+async function putUnsaved(mine, obj){
+  for(const r of mine.days) await DB.put(r);
+  for(const r of mine.tmis) await DB.putTmis(r);
+  for(const id of DB_CHG.delDays) await DB.del(id);
+  for(const id of DB_CHG.delTmis) await DB.delTmis(id);
+  const disk=settingMap(obj.settings);
+  for(const k of Object.keys(mine.settings)){
+    const v=mine.settings[k], base=mine.base?(mine.base[k]||{}):null;
+    await DB.setSetting(k, (plainMap(v) && plainMap(disk[k]) && plainMap(base))?overlayMap(base, v, disk[k]):v);
+  }
+  await loadPrefs();
+  await refresh();
+}
+function mergeRecords(disk, local, changed, removed, all){
+  const map=new Map();
+  (disk||[]).forEach(r=>{ if(r && r.id && !removed.has(r.id)) map.set(String(r.id), r); });
+  (local||[]).forEach(r=>{ if(r && r.id && (all || changed.has(r.id) || !map.has(String(r.id)))) map.set(String(r.id), r); });
+  return [...map.values()];
+}
+function mergeSettings(disk, local, all){
+  const out=Object.assign({}, disk);
+  Object.keys(local).forEach(k=>{
+    if(all || !(k in disk) || CAL_FILE_KEYS.has(k) || META_PREF_KEYS.has(k)){ out[k]=local[k]; return; }
+    if(!DB_CHG.settings.has(k)) return;
+    const base=DB_BASE_SET ? (DB_BASE_SET[k]||{}) : null;
+    out[k]=(plainMap(local[k]) && plainMap(disk[k]) && plainMap(base)) ? overlayMap(base, local[k], disk[k]) : local[k];
+  });
+  return out;
+}
+/* Bring colleagues' records that were in the merged file back into this browser. */
+async function adoptMerged(days, tmis, settings, local){
+  let n=0;
+  const have=(arr)=>new Map(arr.map(r=>[String(r.id), JSON.stringify(slimDay(r))]));
+  const ld=have(local.days), lt=new Map(local.tmis.map(r=>[String(r.id), JSON.stringify(r)]));
+  PREF_QUIET++;
+  try{
+    for(const r of days){ if(ld.get(String(r.id))!==JSON.stringify(slimDay(r))){ await DB.put(r); n++; } }
+    for(const r of tmis){ if(lt.get(String(r.id))!==JSON.stringify(r)){ await DB.putTmis(r); n++; } }
+    let ns=0;
+    for(const k of Object.keys(settings)){
+      if(CAL_FILE_KEYS.has(k) || META_PREF_KEYS.has(k)) continue;
+      if(JSON.stringify(settings[k])!==JSON.stringify(local.settings[k])){ await DB.setSetting(k, settings[k]); ns++; }
+    }
+    if(ns) await loadPrefs();
+    if(n || ns) await refresh();
+  } finally { PREF_QUIET--; }
+}
+const CAL_PREF_KEYS=new Set(['calReq','dayMarks','monthLock','distroCell','distroHist','calLog','calRoster','calSim','aDelta','roleChanges']);
+/* Kept in the calendar file: that file decides, not the Database copy. */
+const CAL_FILE_KEYS=new Set(['calReq','dayMarks','monthLock','distroCell','distroHist','calLog','calRoster','calSim','aDelta','roleChanges']);
 const META_PREF_KEYS=new Set(['appliedDbStamp','lastBackupAt','folderDbName','folderLinkedName','theme']);
 function pendingSave(){
   if(!isUnlocked()) return '';
@@ -2369,12 +2474,14 @@ async function saveFromFlag(){
   if(btn) btn.disabled=true;
   if(state) state.disabled=true;
   try{
-    if(TC_DIRTY && !DB_DIRTY) await saveCalendarFile();
-    else if(DB_DIRTY && !TC_DIRTY) await saveSnapshot({full:true});
-    else {
-      await saveSnapshot({full:true});
-      if(TC_DIRTY) await saveCalendarFile({quiet:true});
+    // The calendar file is what every login reads, so it is written first and always on its own.
+    const both=TC_DIRTY && (DB_DIRTY || CAL_AHEAD);
+    if(TC_DIRTY){
+      fillEmptyRoster();
+      const ok=await saveCalendarFile({quiet:both});
+      if(!ok) return;
     }
+    if(both || DB_DIRTY || CAL_AHEAD) await saveSnapshot({full:true, withCal:both});
   } finally {
     if(btn) btn.disabled=false;
     if(state) state.disabled=false;
@@ -2386,8 +2493,7 @@ function savePref(k){
   DB.setSetting(k,v).catch(()=>{});
   if(PREF_QUIET || !ALLOW_DIRTY || isCalOnly()) return;
   if(CAL_PREF_KEYS.has(k) || META_PREF_KEYS.has(k)) return;
-  DB_DIRTY=true;
-  paintSaveFlag();
+  markDbChange('settings', k);
 }
 
 /* focus filter: which IPs to display (empty focus => everyone) */
@@ -2659,6 +2765,7 @@ async function processOnePdf(file){
   }
   await assignGradebookSlots(rec);
   await DB.put(rec);
+  markDbChange('days', rec.id);
   const idx=STATE.days.findIndex(d=>d.id===rec.id);
   if(idx>=0) STATE.days[idx]=rec; else STATE.days.push(rec);
   return { rec, red:vis.red, absent:vis.absent.length, carried, events:r.events.length, kept:false };
@@ -3117,6 +3224,7 @@ async function saveEventTimes(id, idx, box){
   if(!e.END && e.LD) e.END=e.LD;
   e.ManualTimes=true; e.ManualStatus=true;
   try{ await DB.put(rec); }catch(err){}
+  markDbChange('days', rec.id);
   toast('Times updated');
   renderDay();
 }
@@ -3137,6 +3245,7 @@ async function addManualEvent(id){
   });
   if(!rec.roster.includes(ip)) rec.roster.push(ip);
   try{ await DB.put(rec); }catch(err){}
+  markDbChange('days', rec.id);
   toast('Event added');
   renderDay();
 }
@@ -3166,6 +3275,7 @@ async function deleteManualEvent(id, idx){
   const e=rec.events[idx]; if(!e||!e.ManualAdd) return;
   rec.events.splice(idx,1);
   try{ await DB.put(rec); }catch(err){}
+  markDbChange('days', rec.id);
   toast('Manual event removed');
   renderDay();
 }
@@ -3177,6 +3287,7 @@ async function cycleStatus(id, idx){
   else { e.Cancelled='No'; e.Replanned=false; }
   e.ManualStatus=true;
   try{ await DB.put(rec); }catch(err){}
+  markDbChange('days', rec.id);
   renderDay();
 }
 function wireGanttZoom(){
@@ -4513,7 +4624,7 @@ function renderImport(){
   }
   $$('#dayCards [data-del]').forEach(b=>b.onclick=async()=>{
     if(confirm('Remove '+b.dataset.del+' from the app? Running totals will update.')){
-      await DB.del(b.dataset.del); await refresh(); toast('Removed '+b.dataset.del);
+      await DB.del(b.dataset.del); markDbChange('delDays', b.dataset.del); await refresh(); toast('Removed '+b.dataset.del);
     }
   });
 }
@@ -4550,6 +4661,25 @@ function folderStore(mode){
     rq.onsuccess=e=>res(e.target.result);
     rq.onerror=e=>rej(e.target.error);
   });
+}
+async function kvPut(key, val){
+  const db=await folderStore();
+  await new Promise((res,rej)=>{
+    const tx=db.transaction('kv','readwrite');
+    tx.objectStore('kv').put(val, key);
+    tx.oncomplete=res; tx.onerror=e=>rej(e.target.error);
+  });
+  db.close();
+}
+async function kvGet(key){
+  const db=await folderStore();
+  const val=await new Promise((res,rej)=>{
+    const rq=db.transaction('kv','readonly').objectStore('kv').get(key);
+    rq.onsuccess=()=>res(rq.result);
+    rq.onerror=e=>rej(e.target.error);
+  });
+  db.close();
+  return val;
 }
 async function idbPutPdfHandle(handle){
   const db=await folderStore();
@@ -4619,12 +4749,15 @@ async function applyDbText(text, name, stamp, force){
   const prev=PREFS.appliedDbStamp?Date.parse(PREFS.appliedDbStamp):0;
   if(!force && prev && when && when<=prev+1500){
     paintFolderHint((PREFS.folderLinkedName?PREFS.folderLinkedName+' · ':'')+'Up to date · '+(PREFS.folderDbName||name));
+    await noteDbRead(obj, false);
     return false;
   }
   const file=new File([text], name||'Database.json', {type:'application/json'});
+  const mine=force?null:await takeUnsaved();
   PREF_QUIET++;
-  try{ await restore(file); }
+  try{ await restore(file); if(mine) await putUnsaved(mine, obj); }
   finally{ PREF_QUIET--; }
+  await noteDbRead(obj, !mine);
   PREFS.appliedDbStamp=new Date(when||Date.now()).toISOString();
   savePref('appliedDbStamp');
   PREFS.folderDbName=name||'';
@@ -5346,6 +5479,7 @@ function renderTmis(){
   $$('#tmisBody [data-tdel]').forEach(b=>b.onclick=async()=>{
     if(!confirm('Remove this TMIS file from the app?')) return;
     await DB.delTmis(b.dataset.tdel);
+    markDbChange('delTmis', b.dataset.tdel);
     STATE.tmis=(STATE.tmis||[]).filter(r=>r.id!==b.dataset.tdel);
     renderTmis(); toast('TMIS file removed');
   });
@@ -5362,7 +5496,7 @@ async function importTmisFiles(fileList){
       if(meta.date){
         const prev=existing.filter(r=>r.date===meta.date);
         if(prev.length) replaced++;
-        for(const old of prev){ if(old.id!==dayId) await DB.delTmis(old.id); }
+        for(const old of prev){ if(old.id!==dayId){ await DB.delTmis(old.id); markDbChange('delTmis', old.id); } }
         existing=existing.filter(r=>r.date!==meta.date);
       }
       const rec={
@@ -5372,6 +5506,7 @@ async function importTmisFiles(fileList){
         rows, importedAt:new Date().toISOString()
       };
       await DB.putTmis(rec);
+      markDbChange('tmis', rec.id);
       existing.push(rec);
       ok++;
     }catch(e){ console.error(e); err++; toast('⚠ '+file.name+': '+(e.message||e)); }
@@ -6160,15 +6295,23 @@ async function loadNewestPair(){
   let cal=null;
   try{ const dir=await idbGetHandle(); if(dir) cal=await readLatestCalendardb(dir); }catch(e){}
   if(cal && cal.obj) applyCalendardb(cal.obj);
+  else if(CAL_READ.status==='none') CAL_BASE=null;
   CAL_AHEAD=false;
   paintCalAhead();
+  if(CAL_READ.status==='unreadable'){
+    DATA_LOADED=false;
+    await centerDone(false,'Calendar not loaded','The newest calendar file cannot be read yet: '+CAL_READ.name+'\nIt may still be syncing. Wait a moment and press Refresh. Saving is blocked until then.');
+    return status;
+  }
   try{ const dir=await idbGetHandle(); await pruneKept(dir, isGeneralDbName, ''); }catch(e){}
   const line=status==='current'?'The newest Database was already loaded.':'The newest Database is loaded.';
   const calLine=cal?' The newest calendar file is loaded.':' No separate calendar file yet.';
   DATA_LOADED=true;
-  TC_DIRTY=false; DB_DIRTY=false; CAL_AHEAD=false;
+  TC_DIRTY=!!CAL_BASE && JSON.stringify(calLocalState())!==JSON.stringify(CAL_BASE);
+  DB_DIRTY=chgCount()>0; CAL_AHEAD=false;
+  const back=await restoreHeldChanges(cal&&cal.obj);
   paintSaveFlag();
-  await centerDone(true,'Loaded', line+calLine+'\nDatabase feeds DFS and stats. Calendar file feeds the calendar tabs.');
+  await centerDone(true,'Loaded', line+calLine+(back?'\nYour unsaved calendar changes are back. Press SAVE CHANGES to keep them.':'')+'\nDatabase feeds DFS and stats. Calendar file feeds the calendar tabs.');
   return status;
 }
 async function stopAndChooseFolder(){
@@ -6284,55 +6427,6 @@ async function pruneKept(dir, test, keepName){
   }
 }
 let CALDB_BASE_MARKS=null, CALDB_BASE_LOCK=null, calDbTimer=null;
-let CAL_BASE=null;
-function snapshotCalBase(){
-  CAL_BASE={
-    requests:JSON.parse(JSON.stringify(calRequests())),
-    dayMarks:Object.assign({}, PREFS.dayMarks||{}),
-    monthLock:Object.assign({}, PREFS.monthLock||{}),
-    distroCell:Object.assign({}, PREFS.distroCell||{}),
-    aDelta:Object.assign({}, PREFS.aDelta||{}),
-    ips:(PREFS.calRoster||[]).slice(),
-    simIps:(PREFS.calSim||[]).slice()
-  };
-}
-function reqKey(r){ return normIp(r&&r.ip)+'|'+String(r&&r.iso||''); }
-function reqChanged(a, b){
-  if(!a || !b) return true;
-  return (a.ts||0)!==(b.ts||0) || String(a.status||'')!==String(b.status||'') || String(a.code||'')!==String(b.code||'') || String(a.time||'')!==String(b.time||'') || !!a.lnd!==!!b.lnd;
-}
-function overlayMap(base, local, remote){
-  const out=Object.assign({}, remote||{});
-  const b=base||{}, l=local||{};
-  Object.keys(l).forEach(k=>{
-    const same=JSON.stringify(b[k]||'')===JSON.stringify(l[k]||'');
-    if(!same) out[k]=l[k];
-  });
-  Object.keys(b).forEach(k=>{ if(!(k in l)) delete out[k]; });
-  return out;
-}
-function mergeCalOnLatest(latest){
-  const base=CAL_BASE||{};
-  const remote=latest||{};
-  const baseReq=compactRequests(base.requests||[]);
-  const localReq=compactRequests(calRequests());
-  const remoteReq=compactRequests(Array.isArray(remote.requests)?remote.requests:[]);
-  const baseBy=new Map(baseReq.map(r=>[reqKey(r), r]));
-  const deltas=localReq.filter(r=>{
-    const old=baseBy.get(reqKey(r));
-    return !old || reqChanged(old, r);
-  });
-  const requests=compactRequests(mergeReqLists(remoteReq, deltas));
-  const dayMarks=overlayMap(base.dayMarks, PREFS.dayMarks||{}, remote.dayMarks||{});
-  const monthLock=overlayMap(base.monthLock, PREFS.monthLock||{}, remote.monthLock||{});
-  const distroCell=overlayMap(base.distroCell, PREFS.distroCell||{}, remote.distroCell||{});
-  const aDelta=overlayMap(base.aDelta, PREFS.aDelta||{}, remote.aDelta||{});
-  const calLog=mergeCalLogs(Array.isArray(remote.calLog)?remote.calLog:[], PREFS.calLog||[]);
-  const rosterChanged=JSON.stringify(base.ips||[])!==JSON.stringify(PREFS.calRoster||[]) || JSON.stringify(base.simIps||[])!==JSON.stringify(PREFS.calSim||[]);
-  const ips=rosterChanged?(PREFS.calRoster||[]):(remote.ips||PREFS.calRoster||[]);
-  const simIps=rosterChanged?(PREFS.calSim||[]):(remote.simIps||PREFS.calSim||[]);
-  return {requests, dayMarks, monthLock, distroCell, aDelta, calLog, ips, simIps};
-}
 
 function compactRequests(list){
   const groups=new Map();
@@ -6396,83 +6490,239 @@ function applyCalendardb(obj, opts){
   PREFS.calLog=mergeCalLogs(PREFS.calLog||[], Array.isArray(obj.calLog)?obj.calLog:[]);
   CALDB_BASE_MARKS=Object.assign({}, PREFS.dayMarks||{});
   CALDB_BASE_LOCK=Object.assign({}, PREFS.monthLock||{});
-  snapshotCalBase();
   if(Array.isArray(obj.ips)) PREFS.calRoster=obj.ips.filter(Boolean);
   if(Array.isArray(obj.simIps)) PREFS.calSim=obj.simIps.filter(Boolean);
   if(obj.aDelta && typeof obj.aDelta==='object' && !Array.isArray(obj.aDelta)) PREFS.aDelta=obj.aDelta;
+  // Per instructor: a file that does not list someone never removes a role set here.
+  if(plainMap(obj.roleChanges)) PREFS.roleChanges=Object.assign({}, PREFS.roleChanges||{}, obj.roleChanges);
+  snapshotCalBase(incoming); // last, once everything the file holds is in PREFS
   PREF_QUIET++;
-  try{ savePref('calReq'); savePref('dayMarks'); savePref('monthLock'); savePref('distroCell'); savePref('calLog'); savePref('calRoster'); savePref('calSim'); savePref('aDelta'); savePref('distroHist'); }
+  try{ savePref('roleChanges'); savePref('calReq'); savePref('dayMarks'); savePref('monthLock'); savePref('distroCell'); savePref('calLog'); savePref('calRoster'); savePref('calSim'); savePref('aDelta'); savePref('distroHist'); }
   finally{ PREF_QUIET--; }
   const on=id=>$(id)&&$(id).classList.contains('active');
   if(on('#view-teamcal')) renderTeamCal();
   if(on('#view-planning')) renderIfts();
   return 1;
 }
+/* ---------- Calendardb merge: keep this block identical in FlightSync and TeamCalendar ----------
+   Three versions are compared when saving:
+     base   = CAL_BASE, what the calendar file held when it was loaded (or last saved) here
+     local  = PREFS, what is on screen
+     remote = the newest calendar file in the folder, maybe saved by someone else since
+   Only what changed here (base -> local) is put on top of remote. */
+const CAL_MAPS=['dayMarks','monthLock','distroCell','aDelta','distroHist','roleChanges'];
+let CAL_BASE=null;
+let CAL_READ={status:'none', seen:0, name:'', error:''}; // status: none | ok | unreadable | cancelled
+function calClone(v){ return JSON.parse(JSON.stringify(v)); }
+function calState(src){
+  const s=src||{};
+  const out={
+    requests:calClone(compactRequests(Array.isArray(s.requests)?s.requests:[])),
+    calLog:calClone(Array.isArray(s.calLog)?s.calLog:[]),
+    ips:Array.isArray(s.ips)?s.ips.filter(Boolean):null,
+    simIps:Array.isArray(s.simIps)?s.simIps.filter(Boolean):null
+  };
+  CAL_MAPS.forEach(k=>{ const v=s[k]; out[k]=(v && typeof v==='object' && !Array.isArray(v))?calClone(v):null; }); // null: the file says nothing about it
+  return out;
+}
+function calLocalState(){
+  const s={requests:calRequests(), calLog:PREFS.calLog, ips:PREFS.calRoster||[], simIps:PREFS.calSim||[]};
+  CAL_MAPS.forEach(k=>{ s[k]=PREFS[k]||{}; });
+  return calState(s);
+}
+/* Call it only after every calendar field of the loaded file is in PREFS.
+   fileRequests: the requests of the file, when unsaved local ones were kept on top of them. */
+function snapshotCalBase(fileRequests){
+  CAL_BASE=calLocalState();
+  if(fileRequests) CAL_BASE.requests=calClone(compactRequests(fileRequests));
+}
+function reqId(r){ return r.id?String(r.id):[normIp(r.ip), r.iso, r.status, r.ts||0].join('|'); }
+function reqChanged(a, b){
+  return (a.ts||0)!==(b.ts||0) || String(a.status||'')!==String(b.status||'') || String(a.code||'')!==String(b.code||'') || String(a.time||'')!==String(b.time||'') || !!a.lnd!==!!b.lnd;
+}
+function overlayMap(base, local, remote){
+  const out=Object.assign({}, remote||{});
+  const b=base||{}, l=local||{};
+  Object.keys(l).forEach(k=>{ if(JSON.stringify(b[k])!==JSON.stringify(l[k])) out[k]=l[k]; });
+  Object.keys(b).forEach(k=>{ if(!(k in l)) delete out[k]; });
+  return out;
+}
+function mergeCalOnLatest(latest){
+  const local=calLocalState();
+  if(!latest) return local; // no calendar file in the folder: write everything
+  const base=CAL_BASE||calState(null);
+  const remote=calState(latest);
+  const baseBy=new Map(base.requests.map(r=>[reqId(r), r]));
+  const localIds=new Set(local.requests.map(reqId));
+  // Removed here: drop it from the file only if nobody touched it since (an approval changes status and ts).
+  const kept=remote.requests.filter(r=>{
+    const old=baseBy.get(reqId(r));
+    return !(old && !localIds.has(reqId(r)) && !reqChanged(old, r));
+  });
+  const deltas=local.requests.filter(r=>{ const old=baseBy.get(reqId(r)); return !old || reqChanged(old, r); });
+  const out={requests:compactRequests(mergeReqLists(kept, deltas)), calLog:mergeCalLogs(remote.calLog, local.calLog)};
+  CAL_MAPS.forEach(k=>{ out[k]=remote[k]?overlayMap(base[k], local[k], remote[k]):local[k]; });
+  // Roles are never removed by a file that does not list them.
+  out.roleChanges=Object.assign({}, local.roleChanges, out.roleChanges);
+  const rosterChanged=JSON.stringify([base.ips, base.simIps])!==JSON.stringify([local.ips, local.simIps]);
+  out.ips=(rosterChanged || !remote.ips)?local.ips:remote.ips;
+  out.simIps=(rosterChanged || !remote.simIps)?local.simIps:remote.simIps;
+  return out;
+}
+/* null when there is no calendar file, or when it cannot be read: CAL_READ.status tells which. */
 async function readLatestCalendardb(dir){
-  let best=null, bestStamp=-1, bestName='';
-  for await (const [name,h] of dir.entries()){
-    if(LOAD_CANCEL) return null;
-    if(!h || h.kind!=='file' || !isCalendardbName(name)) continue;
-    const stamp=Math.max(dbStampFromName(name), 0);
-    if(best && (stamp<bestStamp || (stamp===bestStamp && name<bestName))) continue;
-    best={h, name, stamp}; bestStamp=stamp; bestName=name;
-  }
-  if(!best) return null;
+  CAL_READ={status:'none', seen:0, name:'', error:''};
+  let best=null;
   try{
+    for await (const [name,h] of dir.entries()){
+      if(LOAD_CANCEL){ CAL_READ.status='cancelled'; return null; }
+      if(!h || h.kind!=='file' || !isCalendardbName(name)) continue;
+      CAL_READ.seen++;
+      const stamp=dbStampFromName(name)||0;
+      if(best && (stamp<best.stamp || (stamp===best.stamp && name<best.name))) continue;
+      best={h, name, stamp};
+    }
+    if(!best) return null;
+    CAL_READ.name=best.name;
     const file=await best.h.getFile();
     const obj=await unpackDbText(await file.text());
+    if(!obj || typeof obj!=='object' || (obj.kind && obj.kind!=='calendardb')) throw new Error('not a calendar file');
+    CAL_READ.status='ok';
     return {obj, name:best.name, stamp:Math.max(best.stamp, file.lastModified||0)};
-  }catch(e){ return null; }
+  }catch(e){
+    CAL_READ.status='unreadable';
+    CAL_READ.error=String(e&&e.message||e);
+    return null;
+  }
 }
 async function saveCalendarFile(opts){
   const quiet=!!(opts&&opts.quiet);
-  if(!DATA_LOADED){ if(!quiet) toast('Load the newest calendar first. Saving is blocked until the latest file is read.'); return; }
-  if(SAVING) return;
-  SAVING=true;
+  if(!DATA_LOADED){ toast('Load the newest calendar first. Saving is blocked until the latest file is read.'); return false; }
+  if(SAVING) return false;
   let dir=null;
   try{ dir=await idbGetHandle(); }catch(e){}
   if(!dir){
-    SAVING=false;
-    if(quiet) return;
+    if(quiet) return false;
     dir=await pickAppFolder();
-    if(!dir) return;
-    SAVING=true;
+    if(!dir) return false;
   }
-  if(!quiet) centerBusy('Saving Calendar','Writing the calendar file…');
-  const now=new Date();
-  const pad=n=>String(n).padStart(2,'0');
-  const stamp=now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'_'+pad(now.getHours())+'-'+pad(now.getMinutes())+'-'+pad(now.getSeconds())+'-'+String(now.getMilliseconds()).padStart(3,'0')+'_'+Math.random().toString(36).slice(2,6);
-  const fname='Calendardb_'+stamp+'.json';
-  let latest=null;
-  try{ latest=await readLatestCalendardb(dir); }catch(e){}
-  const merged=mergeCalOnLatest(latest&&latest.obj);
-  PREFS.calReq=merged.requests; savePref('calReq');
-  PREFS.dayMarks=merged.dayMarks; savePref('dayMarks');
-  PREFS.monthLock=merged.monthLock; savePref('monthLock');
-  PREFS.distroCell=merged.distroCell; savePref('distroCell');
-  PREFS.aDelta=merged.aDelta; savePref('aDelta');
-  PREFS.calLog=merged.calLog; savePref('calLog');
-  const payload={
-    app:'flightsync', kind:'calendardb', version:APP_VERSION, savedAt:now.toISOString(),
-    requests:merged.requests, dayMarks:merged.dayMarks, monthLock:merged.monthLock,
-    distroCell:merged.distroCell, calLog:merged.calLog, distroHist:PREFS.distroHist||{},
-    ips:merged.ips, simIps:merged.simIps, aDelta:merged.aDelta, roleChanges:PREFS.roleChanges||{}
+  if(SAVING) return false;
+  SAVING=true;
+  const fail=async msg=>{
+    paintSaveFlag();
+    if(quiet) toast('Calendar not saved. '+msg);
+    else await centerDone(false,'Calendar not saved', msg);
+    return false;
   };
-  let res=null;
-  try{ res=await writeDbToLinkedFolder(fname, await packDb(payload)); }
-  catch(e){ res={ok:false, error:String(e&&e.message||e)}; }
-  if(res && res.ok){
-    try{ await pruneKept(dir, isCalendardbName, fname); }catch(e){}
-    snapshotCalBase();
-    TC_DIRTY=false;
+  try{
+    if(!quiet) centerBusy('Saving Calendar','Writing the calendar file…');
+    // Ask for access before reading: without it the newest file would look as if it were missing.
+    let perm='prompt';
+    try{ perm=await dir.queryPermission({mode:'readwrite'}); }catch(e){}
+    if(perm!=='granted'){ try{ perm=await dir.requestPermission({mode:'readwrite'}); }catch(e){ perm='denied'; } }
+    if(perm!=='granted') return await fail('Folder access was not allowed. Your changes are still on this screen.');
+    LOAD_CANCEL=false;
+    const latest=await readLatestCalendardb(dir);
+    if(!latest && CAL_READ.status!=='none'){
+      return await fail('The newest calendar file cannot be read yet: '+(CAL_READ.name||CAL_READ.error)+'\nIt may still be syncing. Your changes are still on this screen. Wait a moment and save again.');
+    }
+    const now=new Date();
+    const pad=n=>String(n).padStart(2,'0');
+    const stamp=now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'_'+pad(now.getHours())+'-'+pad(now.getMinutes())+'-'+pad(now.getSeconds())+'-'+String(now.getMilliseconds()).padStart(3,'0')+'_'+Math.random().toString(36).slice(2,6);
+    const fname='Calendardb_'+stamp+'.json';
+    const merged=mergeCalOnLatest(latest&&latest.obj);
+    if(latest) CAL_BASE=calState(latest.obj); // from here on PREFS already holds what is in that file
+    PREF_QUIET++;
+    try{
+      PREFS.calReq=calClone(merged.requests); savePref('calReq');
+      PREFS.calLog=calClone(merged.calLog); savePref('calLog');
+      PREFS.calRoster=(merged.ips||[]).slice(); savePref('calRoster');
+      PREFS.calSim=(merged.simIps||[]).slice(); savePref('calSim');
+      CAL_MAPS.forEach(k=>{ PREFS[k]=calClone(merged[k]); savePref(k); });
+    }finally{ PREF_QUIET--; }
+    const written=calLocalState();
+    // Fields this version does not know are copied through from the newest file.
+    const payload=Object.assign({}, latest&&latest.obj, {app:'flightsync', kind:'calendardb', version:APP_VERSION, savedAt:now.toISOString()}, written);
+    const res=await writeDbToLinkedFolder(fname, await packDb(payload));
+    if(!res || !res.ok) return await fail((res&&res.error)||'Could not write the calendar file');
+    CAL_BASE=written;
+    // An edit made while the file was being written is still unsaved.
+    TC_DIRTY=JSON.stringify(calLocalState())!==JSON.stringify(written);
     CAL_AHEAD=false;
+    try{ await pruneKept(dir, isCalendardbName, fname); }catch(e){}
     paintCalAhead();
     paintSaveFlag();
+    const on=id=>$(id)&&$(id).classList.contains('active');
+    if(on('#view-teamcal')) renderTeamCal();
+    if(on('#view-planning')) renderIfts();
+    if(on('#view-requests') && typeof renderRequests==='function') renderRequests();
     if(!quiet) await centerDone(true,'Calendar saved','Folder: '+(res.folder||dir.name||'')+'\nFile: '+fname+'\nOnly the 10 newest calendar files are kept.');
-  } else if(!quiet){
-    await centerDone(false,'Calendar not saved', (res&&res.error)||'Could not write the calendar file');
-  }
-  SAVING=false;
+    return true;
+  }catch(e){ return await fail(String(e&&e.message||e)); }
+  finally{ SAVING=false; }
+}
+/* Load the newest calendar and keep the unsaved changes of this screen on top of it (login after a lock, Refresh).
+   They stay unsaved. Returns CAL_READ.status; if the file is unreadable nothing changes on screen. */
+async function rebaseCalOnNewest(dir){
+  const latest=await readLatestCalendardb(dir);
+  if(!latest) return CAL_READ.status;
+  const merged=mergeCalOnLatest(latest.obj);
+  CAL_BASE=calState(latest.obj);
+  PREF_QUIET++;
+  try{
+    PREFS.calReq=calClone(merged.requests); savePref('calReq');
+    PREFS.calLog=calClone(merged.calLog); savePref('calLog');
+    PREFS.calRoster=(merged.ips||[]).slice(); savePref('calRoster');
+    PREFS.calSim=(merged.simIps||[]).slice(); savePref('calSim');
+    CAL_MAPS.forEach(k=>{ PREFS[k]=calClone(merged[k]); savePref(k); });
+  }finally{ PREF_QUIET--; }
+  TC_DIRTY=true;
+  paintSaveFlag();
+  const on=id=>$(id)&&$(id).classList.contains('active');
+  if(on('#view-teamcal')) renderTeamCal();
+  if(on('#view-planning')) renderIfts();
+  if(on('#view-requests') && typeof renderRequests==='function') renderRequests();
+  return CAL_READ.status;
+}
+/* ---------- end of the shared Calendardb merge block ---------- */
+/* Unsaved calendar changes set aside by the inactivity lock (or by Refresh) and put back after the newest file is read.
+   Kept in this browser only. They return only to the same login that made them. */
+let CAL_HELD=null;
+function holdCalChanges(){
+  if(!TC_DIRTY || !DATA_LOADED) return;
+  CAL_HELD={role:authRole(), base:CAL_BASE?calClone(CAL_BASE):null, local:calLocalState()};
+  kvPut('calHeld', CAL_HELD).catch(()=>{});
+}
+/* latest: the calendar file just read, or null when the folder has none. */
+async function restoreHeldChanges(latest){
+  let held=CAL_HELD;
+  if(!held){ try{ held=await kvGet('calHeld'); }catch(e){} }
+  if(!held || !held.local || held.role!==authRole()) return false;
+  const put=st=>{
+    PREFS.calReq=calClone(st.requests); PREFS.calLog=calClone(st.calLog);
+    PREFS.calRoster=(st.ips||[]).slice(); PREFS.calSim=(st.simIps||[]).slice();
+    CAL_MAPS.forEach(k=>{ PREFS[k]=calClone(st[k]||{}); });
+  };
+  put(held.local); CAL_BASE=held.base;
+  put(mergeCalOnLatest(latest));
+  CAL_BASE=latest?calState(latest):null;
+  PREF_QUIET++;
+  try{ ['calReq','calLog','calRoster','calSim'].concat(CAL_MAPS).forEach(k=>savePref(k)); }
+  finally{ PREF_QUIET--; }
+  CAL_HELD=null;
+  try{ await kvPut('calHeld', null); }catch(e){}
+  TC_DIRTY=true;
+  paintSaveFlag();
+  const on=id=>$(id)&&$(id).classList.contains('active');
+  if(on('#view-teamcal')) renderTeamCal();
+  if(on('#view-planning')) renderIfts();
+  return true;
+}
+/* The first calendar file needs the instructor list, otherwise Team Calendar has nobody to choose. */
+function fillEmptyRoster(){
+  if(Array.isArray(PREFS.calRoster) && PREFS.calRoster.length) return;
+  const r=calendarRoster();
+  PREFS.calRoster=r.ips.slice(); PREFS.calSim=r.simIps.slice();
 }
 async function deleteOldCalendardb(dir, keep){
   await pruneKept(dir, isCalendardbName, keep);
@@ -6589,9 +6839,12 @@ async function saveSnapshot(opts){
     const diskObj=(disk&&disk.obj)||{};
     const diskSet=settingMap(diskObj.settings);
     const localSet=full?settingMap(await DB.allSettings().catch(()=>[])):null;
-    const days=full?unionById(diskObj.days, await DB.all()):(diskObj.days||[]);
-    const tmis=full?unionById(diskObj.tmis, await DB.allTmis().catch(()=>[])):(diskObj.tmis||[]);
-    const settingsObj=full?Object.assign({}, diskSet, localSet||{}):Object.assign({}, diskSet);
+    const all=!!opts.localWins;
+    const sent=chgPack();
+    const mine={days:await DB.all(), tmis:await DB.allTmis().catch(()=>[]), settings:localSet||{}};
+    const days=mergeRecords(diskObj.days, mine.days, DB_CHG.days, DB_CHG.delDays, all);
+    const tmis=mergeRecords(diskObj.tmis, mine.tmis, DB_CHG.tmis, DB_CHG.delTmis, all);
+    const settingsObj=mergeSettings(diskSet, mine.settings, all);
     const diskReq=Array.isArray(diskSet.calReq)?diskSet.calReq:[];
     let requests;
     if(ip){
@@ -6600,12 +6853,14 @@ async function saveSnapshot(opts){
       requests=mergeReqLists(requests, calRequests().filter(r=>!(r.status==='pending' && sameIp(r.ip, ip))));
       localPending.forEach(r=>requests.push({...r, ip:normIp(r.ip)}));
       requests=compactRequests(requests);
-    } else requests=leaderCalendarRequests(diskReq);
-    const dayMarks=Object.assign({}, diskSet.dayMarks||{}, PREFS.dayMarks||{});
+    } else requests=CAL_BASE?compactRequests(calRequests()):leaderCalendarRequests(diskReq);
+    // With a calendar file loaded, the Database only carries a copy of it: old Database entries must not come back.
+    const oldSet=CAL_BASE?{}:diskSet;
+    const dayMarks=Object.assign({}, oldSet.dayMarks||{}, PREFS.dayMarks||{});
     if(CALDB_BASE_MARKS) Object.keys(CALDB_BASE_MARKS).forEach(k=>{ if(!PREFS.dayMarks || !PREFS.dayMarks[k]) delete dayMarks[k]; });
-    const monthLock=Object.assign({}, diskSet.monthLock||{}, PREFS.monthLock||{});
+    const monthLock=Object.assign({}, oldSet.monthLock||{}, PREFS.monthLock||{});
     if(CALDB_BASE_LOCK) Object.keys(CALDB_BASE_LOCK).forEach(k=>{ if(!PREFS.monthLock || !PREFS.monthLock[k]) delete monthLock[k]; });
-    const distroCell=Object.assign({}, diskSet.distroCell||{}, PREFS.distroCell||{});
+    const distroCell=Object.assign({}, oldSet.distroCell||{}, PREFS.distroCell||{});
     const calLog=mergeCalLogs(Array.isArray(diskSet.calLog)?diskSet.calLog:[], PREFS.calLog||[]);
     settingsObj.calReq=requests;
     settingsObj.dayMarks=dayMarks;
@@ -6621,6 +6876,9 @@ async function saveSnapshot(opts){
     res=await writeDbToLinkedFolder(fname, await packDb(payload));
     if(res && res.ok){
       written=fname;
+      Object.keys(sent).forEach(k=>sent[k].forEach(id=>DB_CHG[k].delete(id)));
+      await chgStore();
+      DB_BASE_SET=JSON.parse(JSON.stringify(settingsObj));
       PREFS.calReq=requests; savePref('calReq');
       PREFS.dayMarks=dayMarks; savePref('dayMarks');
       PREFS.monthLock=monthLock; savePref('monthLock');
@@ -6628,6 +6886,7 @@ async function saveSnapshot(opts){
       PREFS.calLog=calLog; savePref('calLog');
       CALDB_BASE_MARKS=Object.assign({}, dayMarks);
       CALDB_BASE_LOCK=Object.assign({}, monthLock);
+      await adoptMerged(slimDays, tmis, settingsObj, mine);
     }
   }
   if(!res || !res.ok){
@@ -6649,14 +6908,12 @@ async function saveSnapshot(opts){
   paintFolderHint((res.folder||dir.name||'Folder')+' · saved '+fname);
   try{ await pruneKept(dir, isGeneralDbName, fname); }catch(e){}
   CAL_AHEAD=false;
-  DB_DIRTY=false;
-  TC_DIRTY=false;
+  DB_DIRTY=chgCount()>0;   // the calendar has its own file and its own flag
   paintCalAhead();
   paintSaveFlag();
   if(!quiet){
-    TC_DIRTY=false;
     const bar=$('#tcDirty'); if(bar) bar.style.display='none';
-    await centerDone(true,'Database saved', 'Folder: '+(res.folder||dir.name||'')+'\nFile: '+fname+'\nOnly the 10 newest Database files are kept.');
+    await centerDone(true,opts.withCal?'Database and calendar saved':'Database saved', 'Folder: '+(res.folder||dir.name||'')+'\nFile: '+fname+'\nOnly the 10 newest Database files are kept.');
   }
   } finally {
     SAVING=false;
@@ -7262,6 +7519,7 @@ ${body||'<tr><td colspan="16">No presences this week</td></tr>'}
   PREFS.distroHist[wk]={ lastCh:ch, lastAt:at, ch0: ch===0 ? snap : ((meta&&meta.ch0)||null), printed:snap, log };
   savePref('distroHist');
   touchCalendardb();
+  fillEmptyRoster();
   saveCalendarFile({quiet:true});
   const w=window.open('', 'flightsync-distro', 'width=1200,height=800');
   if(w){
@@ -8875,6 +9133,7 @@ async function resetLoadedData(){
   PREF_QUIET++;
   try{ await DB.clearAll(); }
   finally{ PREF_QUIET--; }
+  await chgClear();
   STATE.days=[]; STATE.tmis=[];
   PREFS.focus=new Set(); PREFS.acs=new Set(); PREFS.simRole=new Set(); PREFS.hidden=new Set(); PREFS.revExclude=new Set();
   PREFS.calReq=[]; PREFS.dayMarks={}; PREFS.monthLock={}; PREFS.distroCell={}; PREFS.calLog=[];
@@ -9166,6 +9425,7 @@ function showLockPass(role){
   if(pin){ pin.value=''; setTimeout(()=>pin.focus(), 30); }
 }
 function lockApp(reason){
+  holdCalChanges(); // Sign out > Leave clears the flag first, so a deliberate discard is respected
   try{ sessionStorage.removeItem(AUTH_KEY); }catch(e){}
   TC_EDIT_IP='';
   document.body.classList.remove('role-cal');
@@ -9289,13 +9549,23 @@ if(refreshBtn) refreshBtn.onclick=async()=>{
       await loadCalendarOnly();
     } else {
       centerBusy('Refreshing','Loading the newest Database and calendar…');
+      holdCalChanges();
       const status=await pullFolderDb({silent:true, preferFolder:true});
       let cal=null;
       try{ const d=await idbGetHandle(); if(d) cal=await readLatestCalendardb(d); }catch(e){}
       if(cal && cal.obj) applyCalendardb(cal.obj);
+      const badCal=CAL_READ.status==='unreadable';
+      if(badCal) DATA_LOADED=false;
+      else if(status==='loaded' || status==='current') DATA_LOADED=true;
+      if(!badCal && DATA_LOADED){
+        if(await restoreHeldChanges(cal&&cal.obj)) TC_DIRTY=true;
+        DB_DIRTY=chgCount()>0;
+        paintSaveFlag();
+      }
       await refresh();
       centerHide();
-      if(status==='none') toast('No Database file in that folder');
+      if(badCal) toast('The newest calendar file cannot be read yet. Press Refresh again in a moment. Saving is blocked until then.');
+      else if(status==='none') toast('No Database file in that folder');
       else toast((status==='current'?'Database already current':'Database refreshed')+(cal?' · calendar loaded':' · no calendar file'));
     }
     paintNewChanges(false);
@@ -9454,7 +9724,7 @@ async function uploadOldDatabase(file){
     PREF_QUIET++;
     try{ await DB.clearAll(); }finally{ PREF_QUIET--; }
     await restore(file);
-    await saveSnapshot({full:true, quiet:true});
+    await saveSnapshot({full:true, quiet:true, localWins:true});
     await refresh();
     await centerDone(true,'Database updated','The file is now the shared database.');
   }catch(e){
@@ -9477,7 +9747,7 @@ async function resetSupabase(){
     PREFS.calReq=[]; PREFS.dayMarks={}; PREFS.monthLock={}; PREFS.distroCell={}; PREFS.calLog=[];
     PREFS.calRoster=[]; PREFS.calSim=[]; PREFS.iftsMonths={}; PREFS.iftsCal=null;
     PREFS.currencies=[]; PREFS.silefRows=[];
-    await saveSnapshot({full:true, quiet:true});
+    await saveSnapshot({full:true, quiet:true, localWins:true});
     await refresh();
     await centerDone(true,'Database reset','Supabase is empty. Upload an old database if you need to restore one.');
   }catch(e){
@@ -9583,6 +9853,7 @@ mountDashboard();
   try{ await DB.open(); }
   catch(e){ storageOk=false; console.error('IndexedDB unavailable:', e); }
   try{ await loadPrefs(); }catch(e){ console.error(e); }
+  await chgLoad();
   try{ await dfsRestore(); }catch(e){}
   try{ applyTheme(); paintVersion(); }catch(e){ console.error(e); }
   startLockWatch();
